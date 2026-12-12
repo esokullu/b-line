@@ -174,6 +174,14 @@ class MetricsTracker:
         self._prompt_tps = {}  # copy_id -> last computed prefill rate
         self._peak = {}     # copy_id -> max decode rate ever seen
         self._prompt_peak = {}  # copy_id -> max prefill rate ever seen
+        # Session stats over positive-rate samples only, so the averages/min/max
+        # stay meaningful while idle (the windowed rates themselves decay to 0).
+        self._decode_sum = {}   # copy_id -> sum of positive decode rates sampled
+        self._decode_n = {}     # copy_id -> count of positive decode samples
+        self._decode_min = {}   # copy_id -> min positive decode rate sampled
+        self._prompt_sum = {}   # copy_id -> sum of positive prefill rates sampled
+        self._prompt_n = {}     # copy_id -> count of positive prefill samples
+        self._prompt_min = {}   # copy_id -> min positive prefill rate sampled
         self._energy = {}   # card -> (ts, energy_uj)
 
     def update(self, copy_id, metrics, now):
@@ -203,6 +211,14 @@ class MetricsTracker:
         self._prompt_tps[copy_id] = prompt_tps
         self._peak[copy_id] = max(self._peak.get(copy_id, 0.0), tps)
         self._prompt_peak[copy_id] = max(self._prompt_peak.get(copy_id, 0.0), prompt_tps)
+        if tps > 0.0:
+            self._decode_sum[copy_id] = self._decode_sum.get(copy_id, 0.0) + tps
+            self._decode_n[copy_id] = self._decode_n.get(copy_id, 0) + 1
+            self._decode_min[copy_id] = min(self._decode_min.get(copy_id, tps), tps)
+        if prompt_tps > 0.0:
+            self._prompt_sum[copy_id] = self._prompt_sum.get(copy_id, 0.0) + prompt_tps
+            self._prompt_n[copy_id] = self._prompt_n.get(copy_id, 0) + 1
+            self._prompt_min[copy_id] = min(self._prompt_min.get(copy_id, prompt_tps), prompt_tps)
         return tps
 
     def decode_tps(self, copy_id):
@@ -228,6 +244,66 @@ class MetricsTracker:
     def total_prompt_tps(self):
         """Sum of the last computed prefill rates across all backends."""
         return sum(self._prompt_tps.values())
+
+    def decode_avg(self, copy_id):
+        """Mean of positive decode-rate samples for `copy_id`, or None if none yet."""
+        n = self._decode_n.get(copy_id, 0)
+        return self._decode_sum[copy_id] / n if n else None
+
+    def decode_min(self, copy_id):
+        """Minimum positive decode rate sampled for `copy_id`, or None if none yet."""
+        return self._decode_min.get(copy_id)
+
+    def decode_max(self, copy_id):
+        """Maximum decode rate sampled for `copy_id`, or None if none yet."""
+        return self._peak.get(copy_id, 0.0) if self._decode_n.get(copy_id, 0) else None
+
+    def prompt_avg(self, copy_id):
+        """Mean of positive prefill-rate samples for `copy_id`, or None if none yet."""
+        n = self._prompt_n.get(copy_id, 0)
+        return self._prompt_sum[copy_id] / n if n else None
+
+    def prompt_min(self, copy_id):
+        """Minimum positive prefill rate sampled for `copy_id`, or None if none yet."""
+        return self._prompt_min.get(copy_id)
+
+    def prompt_max(self, copy_id):
+        """Maximum prefill rate sampled for `copy_id`, or None if none yet."""
+        return self._prompt_peak.get(copy_id, 0.0) if self._prompt_n.get(copy_id, 0) else None
+
+    def total_decode_avg(self):
+        """Sum of per-copy decode averages (None when no copy has a positive sample)."""
+        vals = [self.decode_avg(c) for c in self._decode_n]
+        vals = [v for v in vals if v is not None]
+        return sum(vals) if vals else None
+
+    def total_decode_min(self):
+        """Minimum per-copy decode minimum across copies (None when no data)."""
+        vals = [self._decode_min[c] for c in self._decode_n if c in self._decode_min]
+        return min(vals) if vals else None
+
+    def total_decode_max(self):
+        """Maximum per-copy decode maximum across copies (None when no data)."""
+        vals = [self.decode_max(c) for c in self._decode_n]
+        vals = [v for v in vals if v is not None]
+        return max(vals) if vals else None
+
+    def total_prompt_avg(self):
+        """Sum of per-copy prefill averages (None when no copy has a positive sample)."""
+        vals = [self.prompt_avg(c) for c in self._prompt_n]
+        vals = [v for v in vals if v is not None]
+        return sum(vals) if vals else None
+
+    def total_prompt_min(self):
+        """Minimum per-copy prefill minimum across copies (None when no data)."""
+        vals = [self._prompt_min[c] for c in self._prompt_n if c in self._prompt_min]
+        return min(vals) if vals else None
+
+    def total_prompt_max(self):
+        """Maximum per-copy prefill maximum across copies (None when no data)."""
+        vals = [self.prompt_max(c) for c in self._prompt_n]
+        vals = [v for v in vals if v is not None]
+        return max(vals) if vals else None
 
     def gpu_power(self, card, energy_uj, now):
         """Feed one energy_uj sample for GPU `card` at monotonic `now`.
@@ -434,6 +510,12 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
         name = c.get("name", "")
         tps = tracker.decode_tps(name) if tracker is not None else None
         ptps = tracker.prompt_tps(name) if tracker is not None else None
+        davg = tracker.decode_avg(name) if tracker is not None else None
+        dmin = tracker.decode_min(name) if tracker is not None else None
+        dmax = tracker.decode_max(name) if tracker is not None else None
+        pavg = tracker.prompt_avg(name) if tracker is not None else None
+        pmin = tracker.prompt_min(name) if tracker is not None else None
+        pmax = tracker.prompt_max(name) if tracker is not None else None
         queries = m.get("vllm:prefix_cache_queries_total")
         hits = m.get("vllm:prefix_cache_hits_total")
         hit_rate = None
@@ -453,6 +535,12 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
             "slots": _as_int(m.get("xenithium:request_slots")),
             "decode_tps": tps,
             "prompt_tps": ptps,
+            "decode_tps_avg": davg,
+            "decode_tps_min": dmin,
+            "decode_tps_max": dmax,
+            "prompt_tps_avg": pavg,
+            "prompt_tps_min": pmin,
+            "prompt_tps_max": pmax,
             "kv_used_perc": _finite(m.get("vllm:kv_cache_usage_perc")),
             "kv_used_tokens": _as_int(m.get("xenithium:kv_used_tokens")),
             "kv_pool_tokens": _as_int(m.get("xenithium:kv_pool_tokens")),
@@ -471,6 +559,12 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
         "waiting": _as_int(waiting),
         "total_decode_tps": tracker.total_decode_tps() if tracker is not None else None,
         "total_prompt_tps": tracker.total_prompt_tps() if tracker is not None else None,
+        "total_decode_tps_avg": tracker.total_decode_avg() if tracker is not None else None,
+        "total_decode_tps_min": tracker.total_decode_min() if tracker is not None else None,
+        "total_decode_tps_max": tracker.total_decode_max() if tracker is not None else None,
+        "total_prompt_tps_avg": tracker.total_prompt_avg() if tracker is not None else None,
+        "total_prompt_tps_min": tracker.total_prompt_min() if tracker is not None else None,
+        "total_prompt_tps_max": tracker.total_prompt_max() if tracker is not None else None,
         "copies": out_copies,
         "gpus": gpus,
     }

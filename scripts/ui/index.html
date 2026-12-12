@@ -1146,6 +1146,14 @@ pre.snippet-body {
     return c;
   }
 
+  /* Unit line for tok/s cards: the live rate stays the big number, and the
+     session average with min-max rides along so idle cards keep meaningful
+     numbers instead of decaying to 0. */
+  function tpsUnit(avg, min, max) {
+    if (typeof avg !== "number" || !isFinite(avg)) { return "tok/s"; }
+    return "tok/s · avg " + num(avg, 1) + " · " + num(min, 0) + "-" + num(max, 0);
+  }
+
   function renderStatus(payload) {
     var p = (payload && typeof payload === "object") ? payload : {};
     var copies = Array.isArray(p.copies) ? p.copies : [];
@@ -1156,8 +1164,10 @@ pre.snippet-body {
     clearNode(sum);
     sum.appendChild(statCard("Mode", p.mode ? String(p.mode) : "unknown", ""));
     sum.appendChild(statCard("Healthy copies", upCount + " / " + copies.length, ""));
-    sum.appendChild(statCard("Total decode", num(p.total_decode_tps, 1), "tok/s"));
-    sum.appendChild(statCard("Total prefill", num(p.total_prompt_tps, 1), "tok/s"));
+    sum.appendChild(statCard("Total decode", num(p.total_decode_tps, 1),
+      tpsUnit(p.total_decode_tps_avg, p.total_decode_tps_min, p.total_decode_tps_max)));
+    sum.appendChild(statCard("Total prefill", num(p.total_prompt_tps, 1),
+      tpsUnit(p.total_prompt_tps_avg, p.total_prompt_tps_min, p.total_prompt_tps_max)));
     sum.appendChild(statCard("Waiting queue", intStr(p.waiting), "requests"));
 
     var cc = $("copy-cards");
@@ -1198,8 +1208,10 @@ pre.snippet-body {
     }
 
     var grid = el("div", "card-grid");
-    grid.appendChild(statCard("Decode", num(copy.decode_tps, 1), "tok/s"));
-    grid.appendChild(statCard("Prefill", num(copy.prompt_tps, 1), "tok/s"));
+    grid.appendChild(statCard("Decode", num(copy.decode_tps, 1),
+      tpsUnit(copy.decode_tps_avg, copy.decode_tps_min, copy.decode_tps_max)));
+    grid.appendChild(statCard("Prefill", num(copy.prompt_tps, 1),
+      tpsUnit(copy.prompt_tps_avg, copy.prompt_tps_min, copy.prompt_tps_max)));
     grid.appendChild(statCard("Running", intStr(copy.running) + " / " + intStr(copy.slots),
       "inflight " + intStr(copy.inflight)));
     grid.appendChild(statCard("Prefix hit", pct(copy.prefix_hit_rate), ""));
