@@ -70,6 +70,7 @@ WINDOW_S = 6.0
 
 # The counter the decode rate is computed from (src/server/server.cpp emits it).
 GENERATION_METRIC = "vllm:generation_tokens_total"
+PROMPT_METRIC = "vllm:prompt_tokens_total"
 
 # C strtod()-style numeric prefix: optional sign, inf/nan words, or a decimal
 # significand with optional exponent. Matching at position 0 mirrors strtod's
@@ -168,31 +169,40 @@ class MetricsTracker:
 
     def __init__(self, window_s=WINDOW_S):
         self.window_s = float(window_s)
-        self._samples = {}  # copy_id -> deque[(ts, generation_tokens_total)]
-        self._tps = {}      # copy_id -> last computed rate
-        self._peak = {}     # copy_id -> max rate ever seen
+        self._samples = {}  # copy_id -> deque[(ts, generation_tokens_total, prompt_tokens_total)]
+        self._tps = {}      # copy_id -> last computed decode rate
+        self._prompt_tps = {}  # copy_id -> last computed prefill rate
+        self._peak = {}     # copy_id -> max decode rate ever seen
+        self._prompt_peak = {}  # copy_id -> max prefill rate ever seen
         self._energy = {}   # card -> (ts, energy_uj)
 
     def update(self, copy_id, metrics, now):
         """Record one scrape for `copy_id` at monotonic timestamp `now`.
 
-        Returns the decode_tps computed from the window after this sample.
+        Returns the decode_tps computed from the window after this sample
+        (the prefill rate from the same window is available via prompt_tps(),
+        computed over vllm:prompt_tokens_total).
         """
         gen = float(metrics.get(GENERATION_METRIC, 0.0)) if metrics else 0.0
+        prompt = float(metrics.get(PROMPT_METRIC, 0.0)) if metrics else 0.0
         now = float(now)
         dq = self._samples.setdefault(copy_id, collections.deque())
-        if dq and gen < dq[-1][1]:
-            dq.clear()  # the backend restarted: its counter began again (app.cpp:458)
-        dq.append((now, gen))
+        if dq and (gen < dq[-1][1] or prompt < dq[-1][2]):
+            dq.clear()  # the backend restarted: its counters began again (app.cpp:458)
+        dq.append((now, gen, prompt))
         while len(dq) > 1 and now - dq[0][0] > self.window_s:
             dq.popleft()
         tps = 0.0
+        prompt_tps = 0.0
         if len(dq) > 1:
             dt = dq[-1][0] - dq[0][0]
             if dt > 0.0:
                 tps = (dq[-1][1] - dq[0][1]) / dt
+                prompt_tps = (dq[-1][2] - dq[0][2]) / dt
         self._tps[copy_id] = tps
+        self._prompt_tps[copy_id] = prompt_tps
         self._peak[copy_id] = max(self._peak.get(copy_id, 0.0), tps)
+        self._prompt_peak[copy_id] = max(self._prompt_peak.get(copy_id, 0.0), prompt_tps)
         return tps
 
     def decode_tps(self, copy_id):
@@ -206,6 +216,18 @@ class MetricsTracker:
     def total_decode_tps(self):
         """Sum of the last computed decode rates across all backends."""
         return sum(self._tps.values())
+
+    def prompt_tps(self, copy_id):
+        """Last computed prefill (prompt-processing) tokens/s for `copy_id`."""
+        return self._prompt_tps.get(copy_id, 0.0)
+
+    def peak_prompt_tps(self, copy_id):
+        """Highest prefill tokens/s ever seen for `copy_id`."""
+        return self._prompt_peak.get(copy_id, 0.0)
+
+    def total_prompt_tps(self):
+        """Sum of the last computed prefill rates across all backends."""
+        return sum(self._prompt_tps.values())
 
     def gpu_power(self, card, energy_uj, now):
         """Feed one energy_uj sample for GPU `card` at monotonic `now`.
@@ -411,6 +433,7 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
         m = metrics if isinstance(metrics, dict) else {}
         name = c.get("name", "")
         tps = tracker.decode_tps(name) if tracker is not None else None
+        ptps = tracker.prompt_tps(name) if tracker is not None else None
         queries = m.get("vllm:prefix_cache_queries_total")
         hits = m.get("vllm:prefix_cache_hits_total")
         hit_rate = None
@@ -429,6 +452,7 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
             "waiting": _as_int(m.get("vllm:num_requests_waiting")),
             "slots": _as_int(m.get("xenithium:request_slots")),
             "decode_tps": tps,
+            "prompt_tps": ptps,
             "kv_used_perc": _finite(m.get("vllm:kv_cache_usage_perc")),
             "kv_used_tokens": _as_int(m.get("xenithium:kv_used_tokens")),
             "kv_pool_tokens": _as_int(m.get("xenithium:kv_pool_tokens")),
@@ -446,6 +470,7 @@ def build_status_payload(mode, api_base, key_file_path, copies, waiting,
         "key_file_path": key_file_path,
         "waiting": _as_int(waiting),
         "total_decode_tps": tracker.total_decode_tps() if tracker is not None else None,
+        "total_prompt_tps": tracker.total_prompt_tps() if tracker is not None else None,
         "copies": out_copies,
         "gpus": gpus,
     }

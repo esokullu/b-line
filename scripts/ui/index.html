@@ -1157,6 +1157,7 @@ pre.snippet-body {
     sum.appendChild(statCard("Mode", p.mode ? String(p.mode) : "unknown", ""));
     sum.appendChild(statCard("Healthy copies", upCount + " / " + copies.length, ""));
     sum.appendChild(statCard("Total decode", num(p.total_decode_tps, 1), "tok/s"));
+    sum.appendChild(statCard("Total prefill", num(p.total_prompt_tps, 1), "tok/s"));
     sum.appendChild(statCard("Waiting queue", intStr(p.waiting), "requests"));
 
     var cc = $("copy-cards");
@@ -1191,13 +1192,14 @@ pre.snippet-body {
 
     if (copy.metrics_ok !== true) {
       card.appendChild(el("div", "kv-text",
-        "decode tps n/a \u00b7 kv n/a \u00b7 prefix n/a (scrape failed for this copy)"));
+        "decode tps n/a \u00b7 prefill n/a \u00b7 kv n/a \u00b7 prefix n/a (scrape failed for this copy)"));
       if (copy.last_error) { card.appendChild(el("div", "err-line", String(copy.last_error))); }
       return card;
     }
 
     var grid = el("div", "card-grid");
     grid.appendChild(statCard("Decode", num(copy.decode_tps, 1), "tok/s"));
+    grid.appendChild(statCard("Prefill", num(copy.prompt_tps, 1), "tok/s"));
     grid.appendChild(statCard("Running", intStr(copy.running) + " / " + intStr(copy.slots),
       "inflight " + intStr(copy.inflight)));
     grid.appendChild(statCard("Prefix hit", pct(copy.prefix_hit_rate), ""));
