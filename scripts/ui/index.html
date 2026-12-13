@@ -270,7 +270,7 @@ details.reasoning .reason-body {
 .kvbar > span.hot { background: var(--warn); }
 .kvbar > span.full { background: var(--bad); }
 .kv-text { font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
-.spark { display: block; width: 100%; height: 52px; margin-top: 10px; }
+.spark { display: block; width: 100%; height: 40px; margin-top: 2px; }
 .err-line { font-size: 12.5px; color: var(--bad); font-family: var(--mono); overflow-wrap: anywhere; }
 .section-space { margin-top: 18px; }
 table.models { width: 100%; border-collapse: collapse; font-size: 13.5px; }
@@ -1154,37 +1154,35 @@ pre.snippet-body {
     return "tok/s · avg " + num(avg, 1) + " · " + num(min, 0) + "-" + num(max, 0);
   }
 
-  /* Per-copy decode/prefill sparkline (client-side history, last 90 polls ~3 min). */
+  /* Per-copy sparkline, one series per pane (client-side history, last 90 polls ~3 min).
+     Decode and prefill get separate panes with their own scales: prefill rates (thousands of
+     tok/s) would otherwise flatten the decode line (hundreds) against the axis. */
   var SPARK_MAX = 90;
-  function drawSpark(cv, hist) {
+  function drawSpark(cv, hist, key, color) {
     var ctx = cv.getContext("2d");
     if (!ctx) { return; }
     var W = cv.width, H = cv.height;
     ctx.clearRect(0, 0, W, H);
     var maxv = 10, i, v;
     for (i = 0; i < hist.length; i += 1) {
-      if (typeof hist[i].d === "number" && isFinite(hist[i].d)) { maxv = Math.max(maxv, hist[i].d); }
-      if (typeof hist[i].p === "number" && isFinite(hist[i].p)) { maxv = Math.max(maxv, hist[i].p); }
+      v = hist[i][key];
+      if (typeof v === "number" && isFinite(v)) { maxv = Math.max(maxv, v); }
     }
     ctx.strokeStyle = "rgba(127,127,127,0.35)";
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, H - 0.5); ctx.lineTo(W, H - 0.5); ctx.stroke();
-    var series = [["d", "#58a6ff"], ["p", "#f0883e"]];
-    for (var s = 0; s < series.length; s += 1) {
-      var key = series[s][0];
-      ctx.strokeStyle = series[s][1];
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      var started = false;
-      for (i = 0; i < hist.length; i += 1) {
-        v = hist[i][key];
-        if (typeof v !== "number" || !isFinite(v)) { started = false; continue; }
-        var x = hist.length > 1 ? (i / (hist.length - 1)) * (W - 2) + 1 : 1;
-        var y = H - 2 - (v / maxv) * (H - 6);
-        if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
-      }
-      ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    var started = false;
+    for (i = 0; i < hist.length; i += 1) {
+      v = hist[i][key];
+      if (typeof v !== "number" || !isFinite(v)) { started = false; continue; }
+      var x = hist.length > 1 ? (i / (hist.length - 1)) * (W - 2) + 1 : 1;
+      var y = H - 2 - (v / maxv) * (H - 6);
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
     }
+    ctx.stroke();
   }
 
   function renderStatus(payload) {
@@ -1254,18 +1252,18 @@ pre.snippet-body {
     var hist = state.hist[copy.name] || (state.hist[copy.name] = []);
     hist.push({ d: copy.decode_tps, p: copy.prompt_tps });
     if (hist.length > SPARK_MAX) { hist.shift(); }
-    var cv = el("canvas", "spark");
-    cv.width = 600; cv.height = 52;
-    drawSpark(cv, hist);
-    card.appendChild(cv);
-    var legend = el("div", "kv-text");
-    var ld = el("span", null, "decode "); ld.style.color = "#58a6ff";
-    var lp = el("span", null, "prefill"); lp.style.color = "#f0883e";
-    legend.appendChild(ld);
-    legend.appendChild(document.createTextNode(" · "));
-    legend.appendChild(lp);
-    legend.appendChild(document.createTextNode(" tok/s · last 3 min"));
-    card.appendChild(legend);
+    var sparkRows = [["d", "decode", copy.decode_tps, "#58a6ff"], ["p", "prefill", copy.prompt_tps, "#f0883e"]];
+    for (var si = 0; si < sparkRows.length; si += 1) {
+      var lab = el("div", "kv-text");
+      var sp = el("span", null, sparkRows[si][1] + " "); sp.style.color = sparkRows[si][3];
+      lab.appendChild(sp);
+      lab.appendChild(document.createTextNode(num(sparkRows[si][2], 0) + " tok/s · last 3 min"));
+      card.appendChild(lab);
+      var cv = el("canvas", "spark");
+      cv.width = 600; cv.height = 40;
+      drawSpark(cv, hist, sparkRows[si][0], sparkRows[si][3]);
+      card.appendChild(cv);
+    }
 
     var bar = el("div", "kvbar");
     var fill = el("span");
